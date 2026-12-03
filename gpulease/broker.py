@@ -73,10 +73,16 @@ class Broker:
         directory: Path | None = None,
         memory: Callable[[], tuple[int, int]] = card.memory,
         clock: Callable[[], float] = time.time,
+        processes: Callable[[], list[tuple[int, int]]] | None = None,
     ) -> None:
         self.directory = directory or default_dir()
         self.memory = memory
         self.clock = clock
+        # the card's processes: the driver's with the driver's memory, none
+        # beside a stand-in memory unless it is given
+        self.processes = processes or (
+            card.processes if memory is card.memory else list
+        )
 
     def _connect(self) -> sqlite3.Connection:
         self.directory.mkdir(parents=True, exist_ok=True)

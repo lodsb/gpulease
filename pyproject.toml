@@ -1,6 +1,6 @@
 [project]
 name = "gpulease"
-version = "0.1.0"
+version = "0.2.0"
 description = "Who uses the GPU next: leases for one card shared by every process on a host"
 readme = "README.md"
 license = "MIT"

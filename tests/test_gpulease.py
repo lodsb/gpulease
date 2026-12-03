@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from gpulease import cli, client, policy
+from gpulease import card, cli, client, policy
 from gpulease.broker import Broker
 
 ROOT = Path(__file__).parents[1]
@@ -192,6 +192,30 @@ def test_status_json_is_the_contract_for_a_watcher(
     assert lease["priority"] == "interactive" and lease["vram_mb"] == 8_000
     assert lease["held"] is False and lease["preemptable"] is True
     assert lease["yield_asked"] is False and lease["granted_at"] is None
+    assert got["unleased"] == []  # a stand-in card lists no processes
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+def test_status_names_what_is_on_the_card_without_a_lease(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease that cannot fit beside memory no lease holds waits for ever;
+    status says whose memory that is (marker's orphans, 2026-12-03)."""
+    below = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        apps = tmp_path / "apps.py"
+        apps.write_text(f"print('{below.pid}, 3000'); print('1, 1849')")
+        monkeypatch.setenv("GPULEASE_SMI_APPS", f"{sys.executable} {apps}")
+        b = Broker(tmp_path, Card(used=4_849), processes=card.processes)
+        b.ask("server", 3_000)  # this process: the first app is below it
+        assert cli.main(["status", "--json"], b) == 0
+        got = json.loads(capsys.readouterr().out)
+        assert got["unleased"] == [{"pid": 1, "used_mb": 1849}]
+        assert cli.main(["status"], b) == 0
+        assert "not under a lease: pid 1 (1849 MiB)" in capsys.readouterr().out
+    finally:
+        below.kill()
+        below.wait()
 
 
 def test_sizes_and_spans() -> None:

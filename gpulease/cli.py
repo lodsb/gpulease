@@ -18,7 +18,9 @@ watches the card without importing this package: ``card`` (its index),
 ``total_mb`` and ``used_mb`` (null when the card cannot be read), and
 ``leases``, each with ``id``, ``name``, ``pid``, ``priority`` (its name),
 ``vram_mb``, ``held``, ``preemptable``, ``yield_asked``, ``asked_at``,
-``granted_at`` (seconds since the epoch, or null) and ``expected_s``.
+``granted_at`` (seconds since the epoch, or null) and ``expected_s``; and
+``unleased``, the card's processes no lease covers, each ``pid`` and
+``used_mb`` (empty where the driver does not list processes).
 """
 
 from __future__ import annotations
@@ -149,6 +151,8 @@ def status_json(broker: Broker) -> int:
     with contextlib.suppress(card.CardUnknown):
         total, used = broker.memory()
     names = {v: k for k, v in policy.PRIORITIES.items()}
+    leases = broker.leases()
+    others = card.unleased({lease.pid for lease in leases}, broker.processes())
     out = {
         "card": card.index(),
         "total_mb": total,
@@ -167,8 +171,9 @@ def status_json(broker: Broker) -> int:
                 "granted_at": lease.granted_at,
                 "expected_s": lease.expected_s,
             }
-            for lease in broker.leases()
+            for lease in leases
         ],
+        "unleased": [{"pid": pid, "used_mb": mb} for pid, mb in others],
     }
     print(json.dumps(out))
     return 0
@@ -181,6 +186,12 @@ def status(broker: Broker) -> int:
     except card.CardUnknown as exc:
         print(f"card {card.index()}: unknown ({exc})")
     leases = broker.leases()
+    others = card.unleased({lease.pid for lease in leases}, broker.processes())
+    if others:
+        print(
+            "  not under a lease: "
+            + ", ".join(f"pid {pid} ({mb} MiB)" for pid, mb in others)
+        )
     if not leases:
         print("no leases")
         return 0
