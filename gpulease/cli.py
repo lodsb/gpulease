@@ -2,7 +2,7 @@
 
     gpu run --vram 14G [--priority batch] [--expected 2h] [--name N]
             [--preemptable [--signal USR1] [--requeue]] [--timeout 30m] -- CMD...
-    gpu status
+    gpu status [--json]
 
 ``run`` waits for a lease, starts the command with ``CUDA_VISIBLE_DEVICES``
 set to the card, and ends the lease when the command ends; its exit code
@@ -12,11 +12,20 @@ Slurm's pattern), and with ``--requeue`` it is queued and started again
 after it exits so. The command runs in a process group of its own; a
 signal to ``gpu run`` (Ctrl-C, TERM, HUP) is passed on to it, and the
 lease ends when it has exited.
+
+``status --json`` prints one object, the contract for a program that
+watches the card without importing this package: ``card`` (its index),
+``total_mb`` and ``used_mb`` (null when the card cannot be read), and
+``leases``, each with ``id``, ``name``, ``pid``, ``priority`` (its name),
+``vram_mb``, ``held``, ``preemptable``, ``yield_asked``, ``asked_at``,
+``granted_at`` (seconds since the epoch, or null) and ``expected_s``.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import re
 import signal
@@ -134,6 +143,37 @@ def _hold(
             signal.signal(s, h)
 
 
+def status_json(broker: Broker) -> int:
+    total: int | None = None
+    used: int | None = None
+    with contextlib.suppress(card.CardUnknown):
+        total, used = broker.memory()
+    names = {v: k for k, v in policy.PRIORITIES.items()}
+    out = {
+        "card": card.index(),
+        "total_mb": total,
+        "used_mb": used,
+        "leases": [
+            {
+                "id": lease.id,
+                "name": lease.name,
+                "pid": lease.pid,
+                "priority": names.get(lease.priority, str(lease.priority)),
+                "vram_mb": lease.vram_mb,
+                "held": lease.held,
+                "preemptable": lease.preemptable,
+                "yield_asked": lease.yield_asked_at is not None,
+                "asked_at": lease.asked_at,
+                "granted_at": lease.granted_at,
+                "expected_s": lease.expected_s,
+            }
+            for lease in broker.leases()
+        ],
+    }
+    print(json.dumps(out))
+    return 0
+
+
 def status(broker: Broker) -> int:
     try:
         total, used = broker.memory()
@@ -192,7 +232,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--timeout", type=span_s, help="give up waiting after this")
     r.add_argument("--poll", type=span_s, default=client.POLL_S, help=argparse.SUPPRESS)
     r.add_argument("command", nargs=argparse.REMAINDER)
-    sub.add_parser("status", help="the card's memory and the leases")
+    st = sub.add_parser("status", help="the card's memory and the leases")
+    st.add_argument("--json", action="store_true", help="one JSON object")
     return p
 
 
@@ -200,7 +241,7 @@ def main(argv: Sequence[str] | None = None, broker: Broker | None = None) -> int
     a = parser().parse_args(argv)
     b = broker or Broker()
     if a.cmd == "status":
-        return status(b)
+        return status_json(b) if a.json else status(b)
     if a.command and a.command[0] == "--":
         a.command = a.command[1:]
     try:

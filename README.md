@@ -9,6 +9,16 @@ card has room, and gives the lease back when it ends.
 It has no daemon and no dependencies: a SQLite file of leases, and
 `nvidia-smi` for what the card really has free.
 
+## Installing
+
+Install it once per host, so every program on it uses the same `gpu`:
+
+    uv tool install git+https://github.com/lodsb/gpulease
+
+or `pipx install git+https://github.com/lodsb/gpulease`. It needs Python
+3.11 or later and runs on Linux. Elsewhere it works, but a reused process
+id is not told apart from the lease's holder.
+
 ## Running a command
 
     gpu run --vram 14G --priority batch --expected 2h -- python train.py
@@ -25,6 +35,8 @@ then queues it again and restarts it when there is room.
     gpu run --vram 14G --preemptable --requeue -- python train.py --resume
 
 `gpu status` shows the card's memory and who holds or waits for it.
+`gpu status --json` prints the same as one JSON object, for a program that
+watches the card (its fields are listed in `gpulease/cli.py`).
 
 ## From Python
 
@@ -60,5 +72,9 @@ with lease("embed", vram_mb=3_000, priority="interactive") as held:
 | `GPULEASE_CARD` | `0` | the card's index, also passed as `CUDA_VISIBLE_DEVICES` |
 | `GPULEASE_SMI` | `nvidia-smi …` | a command printing `total, used` in MiB |
 
-Without an install, `PYTHONPATH=gpu python -m gpulease` stands in for `gpu`.
-It lives in prax's repository for now and imports nothing of prax.
+Without an install, `python -m gpulease` from a checkout stands in for `gpu`.
+
+## Development
+
+    python -m pip install -e ".[dev]"
+    ruff check . && ruff format --check . && mypy && pytest
