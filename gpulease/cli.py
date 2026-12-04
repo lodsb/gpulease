@@ -243,6 +243,12 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--timeout", type=span_s, help="give up waiting after this")
     r.add_argument("--poll", type=span_s, default=client.POLL_S, help=argparse.SUPPRESS)
     r.add_argument("command", nargs=argparse.REMAINDER)
+    pr = sub.add_parser(
+        "priority",
+        help="change the priority of a process's lease, waiting or held",
+    )
+    pr.add_argument("pid", type=int, help="the process holding the lease (gpu run's)")
+    pr.add_argument("priority", choices=list(policy.PRIORITIES))
     st = sub.add_parser("status", help="the card's memory and the leases")
     st.add_argument("--json", action="store_true", help="one JSON object")
     return p
@@ -253,6 +259,13 @@ def main(argv: Sequence[str] | None = None, broker: Broker | None = None) -> int
     b = broker or Broker()
     if a.cmd == "status":
         return status_json(b) if a.json else status(b)
+    if a.cmd == "priority":
+        try:
+            b.set_priority(a.pid, a.priority)
+        except LookupError as exc:
+            print(f"gpu priority: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if a.command and a.command[0] == "--":
         a.command = a.command[1:]
     try:

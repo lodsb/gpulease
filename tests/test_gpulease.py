@@ -141,6 +141,39 @@ def test_a_lease_that_could_never_fit_is_refused(tmp_path: Path) -> None:
         Broker(tmp_path, Card()).ask("huge", TOTAL)
 
 
+def test_a_lease_raised_while_it_holds_is_no_longer_asked_to_yield(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server leased at batch answers a person for a while: raised to
+    interactive, an interactive waiter no longer has it stopped, and a
+    request to yield it already had is taken back."""
+    card = Card()
+    b = Broker(tmp_path, card)
+    server = b.ask("server", 20_000, "batch", preemptable=True)
+    b.step()
+    card.used = 20_000
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        b.ask("chat", 8_000, "interactive", pid=child.pid)
+        b.step()
+        assert b.get(server).yield_asked_at is not None  # type: ignore[union-attr]
+        assert cli.main(["priority", str(os.getpid()), "interactive"], b) == 0
+        held = b.get(server)
+        assert held is not None and held.priority == INTER
+        assert held.yield_asked_at is None
+        b.step()
+        assert b.get(server).yield_asked_at is None  # type: ignore[union-attr]
+        # set again to what it is: nothing changes
+        assert b.set_priority(os.getpid(), "interactive") == 0
+    finally:
+        child.kill()
+        child.wait()
+    assert cli.main(["priority", str(child.pid), "batch"], b) == 1
+    assert "no lease of pid" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="priority"):
+        b.set_priority(os.getpid(), "urgent")
+
+
 def test_a_with_block_waits_for_room_and_gives_it_back(tmp_path: Path) -> None:
     card = Card(used=20_000)
     b = Broker(tmp_path, card)

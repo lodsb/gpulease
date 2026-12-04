@@ -186,6 +186,29 @@ class Broker:
             con.close()
         return None if row is None else _lease(row)
 
+    def set_priority(self, pid: int, priority: str) -> int:
+        """Change the priority of the leases of process ``pid``, waiting or
+        held: a server asked at ``batch`` that answers a person for a while.
+        A request to yield it had is taken back, so the next ``step``
+        decides again at the new priority. The number of leases changed;
+        LookupError when the process holds none."""
+        prio = policy.priority_of(priority)
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT pid_start FROM leases WHERE pid = ?", (pid,)
+            ).fetchall()
+            if not any(card.alive(pid, str(start)) for (start,) in rows):
+                raise LookupError(f"no lease of pid {pid}")
+            cur = con.execute(
+                "UPDATE leases SET priority = ?, yield_asked_at = NULL"
+                " WHERE pid = ? AND priority != ?",
+                (prio, pid, prio),
+            )
+            return int(cur.rowcount)
+        finally:
+            con.close()
+
     def release(self, lease_id: int) -> None:
         con = self._connect()
         try:

@@ -34,6 +34,15 @@ then queues it again and restarts it when there is room.
 
     gpu run --vram 14G --preemptable --requeue -- python train.py --resume
 
+A lease's priority can change while it waits or runs. A model server
+leased at `batch` can be raised while it answers a person, so that a batch
+job elsewhere does not have it stopped, and lowered again afterwards:
+
+    gpu priority 12345 interactive
+
+The pid is the one holding the lease, `gpu run`'s. Raising a lease takes
+back a request to yield that it had not acted on yet.
+
 `gpu status` shows the card's memory and who holds or waits for it.
 `gpu status --json` prints the same as one JSON object, for a program that
 watches the card (its fields are listed in `gpulease/cli.py`).
