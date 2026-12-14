@@ -337,3 +337,30 @@ def _smi(env: dict[str, str]) -> tuple[int, int]:
     ).stdout
     total, used = out.split(",")
     return int(total), int(used)
+
+
+def test_clients_that_open_a_new_table_at_once_all_open_it(tmp_path: Path) -> None:
+    """Turning a new file to WAL is refused at once ("database is locked")
+    while another connection is creating it, without the busy timeout: two
+    clients starting together on a host's first lease made one of them
+    fail (``gpu status`` exited 1)."""
+    import threading
+
+    failed: list[BaseException] = []
+    for round_ in range(30):
+        where = tmp_path / str(round_)
+        start = threading.Barrier(8)
+
+        def open_it(where: Path = where, start: threading.Barrier = start) -> None:
+            start.wait()
+            try:
+                Broker(where, Card()).leases()
+            except BaseException as exc:  # noqa: BLE001 - collected, asserted below
+                failed.append(exc)
+
+        threads = [threading.Thread(target=open_it) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert not failed, failed[:1]

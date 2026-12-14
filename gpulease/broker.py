@@ -22,6 +22,26 @@ from typing import Any
 
 from gpulease import card, policy
 
+BUSY_S = 30.0  # how long a client waits for the table another one holds
+
+
+def _wal(con: sqlite3.Connection) -> None:
+    """Turn the table to WAL. SQLite refuses the switch at once while
+    another connection holds the file, without waiting out the busy
+    timeout, so two clients opening a new table together would fail: wait
+    here instead, as long as the timeout. On a table in WAL already it is
+    a read and never refused."""
+    deadline = time.monotonic() + BUSY_S
+    while True:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS leases (
     id INTEGER PRIMARY KEY,
@@ -87,9 +107,9 @@ class Broker:
     def _connect(self) -> sqlite3.Connection:
         self.directory.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(
-            self.directory / "leases.db", timeout=30.0, isolation_level=None
+            self.directory / "leases.db", timeout=BUSY_S, isolation_level=None
         )
-        con.execute("PRAGMA journal_mode=WAL")
+        _wal(con)
         con.execute(SCHEMA)
         return con
 
