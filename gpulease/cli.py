@@ -151,6 +151,7 @@ def status_json(broker: Broker) -> int:
     with contextlib.suppress(card.CardUnknown):
         total, used = broker.memory()
     names = {v: k for k, v in policy.PRIORITIES.items()}
+    broker.sweep()  # a holder that exited since the last step is not shown
     leases = broker.leases()
     others = card.unleased({lease.pid for lease in leases}, broker.processes())
     out = {
@@ -185,6 +186,7 @@ def status(broker: Broker) -> int:
         print(f"card {card.index()}: {used} of {total} MiB used")
     except card.CardUnknown as exc:
         print(f"card {card.index()}: unknown ({exc})")
+    broker.sweep()  # a holder that exited since the last step is not shown
     leases = broker.leases()
     others = card.unleased({lease.pid for lease in leases}, broker.processes())
     if others:

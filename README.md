@@ -43,7 +43,8 @@ job elsewhere does not have it stopped, and lowered again afterwards:
 The pid is the one holding the lease, `gpu run`'s. Raising a lease takes
 back a request to yield that it had not acted on yet.
 
-`gpu status` shows the card's memory and who holds or waits for it.
+`gpu status` shows the card's memory and who holds or waits for it. A
+lease whose program has exited is cleared before it is shown.
 `gpu status --json` prints the same as one JSON object, for a program that
 watches the card (its fields are listed in `gpulease/cli.py`).
 
@@ -66,9 +67,12 @@ with lease("embed", vram_mb=3_000, priority="interactive") as held:
   `interactive`. Only a person's lease is ever `person`.
 - Leases are served strictly in order. If the first one does not fit, the
   ones behind it wait too, so a large job is not starved by small ones.
-- Free memory is what `nvidia-smi` reports, minus what leases granted in
-  the last minute asked for (their programs may not have allocated yet),
-  minus 512 MiB kept back.
+- Free memory is what `nvidia-smi` reports, minus what each held lease
+  asked for and its programs do not use yet, minus 512 MiB kept back. A
+  lease's memory stays reserved for as long as it is held, so a server
+  that loads its models only when first used (an image editor, a chat
+  server) keeps its room while it sits idle. Where the driver does not
+  list the card's processes, each lease counts as using what it asked for.
 - Only a lease started with `--preemptable` is ever asked to give the card
   back, and only for a lease of higher priority. Nothing is killed.
 - A lease ends when its process ends, however it ends.

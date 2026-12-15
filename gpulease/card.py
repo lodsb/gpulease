@@ -94,20 +94,32 @@ def parent(pid: int) -> int | None:
     return int(stat.rsplit(")", 1)[-1].split()[1])
 
 
+def _owner(pid: int, lease_pids: set[int]) -> int | None:
+    """The lease's pid that ``pid`` is or runs below, None for none."""
+    seen, at = 0, pid
+    while at and at not in lease_pids and seen < 64:
+        at = parent(at) or 0
+        seen += 1
+    return at if at in lease_pids else None
+
+
 def unleased(
     lease_pids: set[int], on_card: list[tuple[int, int]]
 ) -> list[tuple[int, int]]:
     """The card's processes that no lease covers: neither a lease's process
     nor below one. Their memory is what a waiting lease may wait on for
     ever (a server left running by hand, the orphan of a job)."""
-    out = []
+    return [(pid, used) for pid, used in on_card if _owner(pid, lease_pids) is None]
+
+
+def by_lease(lease_pids: set[int], on_card: list[tuple[int, int]]) -> dict[int, int]:
+    """The MiB the card's processes use, summed per lease pid they are or
+    run below: what each holder has allocated of what it declared."""
+    out: dict[int, int] = {}
     for pid, used in on_card:
-        seen, at = 0, pid
-        while at and at not in lease_pids and seen < 64:
-            at = parent(at) or 0
-            seen += 1
-        if not at or at not in lease_pids:
-            out.append((pid, used))
+        owner = _owner(pid, lease_pids)
+        if owner is not None:
+            out[owner] = out.get(owner, 0) + used
     return out
 
 

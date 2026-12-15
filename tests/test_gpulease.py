@@ -56,15 +56,29 @@ def test_a_waiter_ages_up_to_interactive_and_never_to_person() -> None:
     assert policy.effective(L(2, "p", 2, PERSON, 1, asked_at=0), 0) == PERSON
 
 
-def test_a_lease_just_granted_counts_what_it_declared_until_it_settles() -> None:
-    held = L(1, "a", 1, BATCH, 16_000, asked_at=0, granted_at=100)
-    waiter = L(2, "b", 2, BATCH, 16_000, asked_at=1)
-    # nvidia-smi says nothing is used yet: the first has not allocated
-    assert policy.decide([held, waiter], TOTAL, 0, now=110).grant == []
-    # after it settled, the card's own count is the truth
-    assert policy.decide(
-        [held, waiter], TOTAL, 4_000, now=100 + policy.SETTLE_S
-    ).grant == [2]
+def test_a_held_lease_counts_what_it_declared_for_as_long_as_it_holds() -> None:
+    """A server that loads its models when first asked uses little for hours:
+    its card is not handed to another (InvokeAI beside prax, 2026-12-15)."""
+    held = L(1, "invokeai", 11, PERSON, 20_000, asked_at=0, granted_at=100)
+    waiter = L(2, "vision", 22, BATCH, 20_000, asked_at=200)
+    # the driver says what each process uses: the server's 450 MiB
+    for now in (110, 100_000):
+        d = policy.decide([held, waiter], TOTAL, 450, now, use={11: 450})
+        assert d.grant == []
+    # without the driver's list, the declarations are the floor of the use
+    assert policy.decide([held, waiter], TOTAL, 450, now=100_000).grant == []
+
+
+def test_a_holder_using_more_than_it_declared_counts_what_it_uses() -> None:
+    held = L(1, "a", 11, BATCH, 4_000, asked_at=0, granted_at=0)
+    waiter = L(2, "b", 22, BATCH, 12_000, asked_at=1)
+    # 14,000 used by the holder: 10,000 left, too few
+    assert policy.decide([held, waiter], TOTAL, 14_000, 5, use={11: 14_000}).grant == []
+    # 6,000 used: 4,000 of its own and 2,000 of a process with no lease
+    assert policy.decide([held, waiter], TOTAL, 6_000, 5, use={11: 4_000}).grant == [2]
+    # a process with no lease counts in full beside a holder not yet allocated
+    ghost = policy.decide([held, waiter], TOTAL, 10_000, 5, use={11: 0})
+    assert ghost.grant == []
 
 
 def test_only_a_preemptable_holder_of_lower_priority_is_asked_to_yield() -> None:
@@ -84,13 +98,15 @@ def test_only_a_preemptable_holder_of_lower_priority_is_asked_to_yield() -> None
     assert policy.decide(same, TOTAL, 22_000, now=old + 1).ask_yield == []
 
 
-def test_a_holder_still_settling_frees_what_it_is_counted_twice_for() -> None:
+def test_a_holder_not_yet_allocated_frees_what_it_declared() -> None:
     leases = [
         L(1, "train", 1, BATCH, 16_000, asked_at=0, granted_at=10, preemptable=True),
         L(2, "ask", 2, PERSON, 16_000, asked_at=20),
     ]
-    # the card shows its 16,000 and the settling counts them again
-    assert policy.decide(leases, TOTAL, 16_000, now=30).ask_yield == [1]
+    # allocated or not, the trainer's 16,000 are what stopping it frees
+    for used in (0, 16_000):
+        got = policy.decide(leases, TOTAL, used, 30, use={1: used})
+        assert got.ask_yield == [1]
 
 
 def test_nobody_is_asked_to_yield_when_it_would_not_make_room() -> None:
@@ -134,6 +150,46 @@ def test_a_lease_is_granted_released_and_swept_with_its_process(tmp_path: Path) 
     b.ask("ghost", 100, pid=gone.pid)
     b.step()
     assert [lease.name for lease in b.leases()] == ["two"]
+
+
+def test_status_does_not_show_a_holder_that_exited(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    b = Broker(tmp_path, Card())
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    b.ask("vision", 100, pid=gone.pid)
+    b.step()
+    gone.wait()
+    assert cli.main(["status"], b) == 0
+    assert "vision" not in capsys.readouterr().out
+    assert b.leases() == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+def test_a_step_reads_what_each_holder_uses_from_the_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lazy server's case through the table: its process below the
+    lease uses 450 MiB of the 20,000 it declared, and the second waits."""
+    sleep = [sys.executable, "-c", "import time; time.sleep(30)"]
+    below, other = subprocess.Popen(sleep), subprocess.Popen(sleep)
+    try:
+        apps = tmp_path / "apps.py"
+        apps.write_text(f"print('{below.pid}, 450')")
+        monkeypatch.setenv("GPULEASE_SMI_APPS", f"{sys.executable} {apps}")
+        b = Broker(tmp_path, Card(used=450), processes=card.processes)
+        first = b.ask("invokeai", 20_000, "person")  # this process, above `below`
+        b.step()
+        second = b.ask("vision", 20_000, pid=other.pid)
+        later = b.clock() + 3_600
+        b.clock = lambda: later
+        b.step()
+        held = {lease.id for lease in b.leases() if lease.held}
+        assert held == {first} and second not in held
+    finally:
+        for p in (below, other):
+            p.kill()
+            p.wait()
 
 
 def test_a_lease_that_could_never_fit_is_refused(tmp_path: Path) -> None:

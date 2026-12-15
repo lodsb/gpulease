@@ -12,8 +12,13 @@ The rules:
   job behind a large one waits too, or the large one would never find the
   card empty.
 - What is free is the card's total less what ``nvidia-smi`` says is used,
-  less what a lease granted in the last ``SETTLE_S`` seconds declared (its
-  process may not have allocated yet), less ``RESERVE_MB``.
+  less what each held lease declared and its processes do not use yet,
+  less ``RESERVE_MB``. A lease's declaration holds for as long as the
+  lease: a server that loads its models when it is first asked (InvokeAI,
+  2026-12-15) uses a few hundred MiB for hours, and counted only for its
+  first minute, its card was handed to another. Where the driver does not
+  say which process uses what, a held lease is counted as the larger of
+  the card's use and what the holders declared together.
 - When the first waiter does not fit, holders that said they may be
   preempted and whose priority is below the waiter's are asked to yield,
   the lowest priority and the latest granted first, until what they
@@ -28,7 +33,6 @@ from dataclasses import dataclass, field
 
 PRIORITIES = {"background": 0, "batch": 1, "interactive": 2, "person": 3}
 AGE_S = 600.0  # a wait of this long raises a waiter one level
-SETTLE_S = 60.0  # a granted lease's memory counts as declared this long
 RESERVE_MB = 512  # never handed out: the driver's and the desktop's margin
 
 
@@ -71,18 +75,34 @@ def effective(lease: Lease, now: float) -> int:
     return min(aged, max(lease.priority, PRIORITIES["interactive"]))
 
 
-def free_mb(total_mb: int, used_mb: int, leases: list[Lease], now: float) -> int:
-    settling = sum(
-        lease.vram_mb
-        for lease in leases
-        if lease.granted_at is not None and now - lease.granted_at < SETTLE_S
-    )
-    return total_mb - used_mb - settling - RESERVE_MB
+def free_mb(
+    total_mb: int,
+    used_mb: int,
+    leases: list[Lease],
+    use: dict[int, int] | None = None,
+) -> int:
+    """What the card can lend. ``use`` is the MiB the processes of each
+    lease's pid use on the card (``card.by_lease``), None when the driver
+    does not say."""
+    declared: dict[int, int] = {}
+    for lease in leases:
+        if lease.held:
+            declared[lease.pid] = declared.get(lease.pid, 0) + lease.vram_mb
+    if use is None:
+        return total_mb - max(used_mb, sum(declared.values())) - RESERVE_MB
+    unallocated = sum(max(0, mb - use.get(pid, 0)) for pid, mb in declared.items())
+    return total_mb - used_mb - unallocated - RESERVE_MB
 
 
-def decide(leases: list[Lease], total_mb: int, used_mb: int, now: float) -> Decision:
+def decide(
+    leases: list[Lease],
+    total_mb: int,
+    used_mb: int,
+    now: float,
+    use: dict[int, int] | None = None,
+) -> Decision:
     out = Decision()
-    free = free_mb(total_mb, used_mb, leases, now)
+    free = free_mb(total_mb, used_mb, leases, use)
     waiting = sorted(
         (lease for lease in leases if not lease.held),
         key=lambda lease: (-effective(lease, now), lease.asked_at, lease.id),
@@ -109,10 +129,9 @@ def _to_yield(
     for h in candidates:
         if short_mb <= 0:
             break
-        # what it frees: its use on the card, taken as what it declared, and
-        # while it settles the same again, counted in free_mb on top
-        settling = h.granted_at is not None and now - h.granted_at < SETTLE_S
-        short_mb -= h.vram_mb * (2 if settling else 1)
+        # what it frees: what it declared, which free_mb counts whether its
+        # process allocated it yet or not
+        short_mb -= h.vram_mb
         chosen.append(h)
     if short_mb > 0:
         return []  # yielding all of them would not make room: nobody is stopped

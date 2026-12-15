@@ -153,21 +153,47 @@ class Broker:
         finally:
             con.close()
 
+    @staticmethod
+    def _sweep(con: sqlite3.Connection) -> None:
+        for id_, pid, start in con.execute(
+            "SELECT id, pid, pid_start FROM leases"
+        ).fetchall():
+            if not card.alive(int(pid), str(start)):
+                con.execute("DELETE FROM leases WHERE id = ?", (id_,))
+
+    def sweep(self) -> None:
+        """End the leases of processes that are gone, so a look at the table
+        does not show a holder that exited since the last ``step``."""
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            self._sweep(con)
+            con.execute("COMMIT")
+        except BaseException:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
+        finally:
+            con.close()
+
     def step(self) -> list[policy.Lease]:
         """Sweep the leases of processes that are gone, grant what fits and
         ask holders to yield where the policy says; the leases after it."""
         total, used = self.memory()
+        on_card = self.processes()
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
-            for id_, pid, start in con.execute(
-                "SELECT id, pid, pid_start FROM leases"
-            ).fetchall():
-                if not card.alive(int(pid), str(start)):
-                    con.execute("DELETE FROM leases WHERE id = ?", (id_,))
+            self._sweep(con)
             leases = self._all(con)
             now = self.clock()
-            d = policy.decide(leases, total, used, now)
+            # which holder uses what; unknown when the driver lists nothing
+            use = (
+                card.by_lease({lease.pid for lease in leases}, on_card)
+                if on_card
+                else None
+            )
+            d = policy.decide(leases, total, used, now, use)
             con.executemany(
                 "UPDATE leases SET granted_at = ? WHERE id = ?",
                 [(now, i) for i in d.grant],
