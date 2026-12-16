@@ -109,6 +109,24 @@ def test_a_holder_not_yet_allocated_frees_what_it_declared() -> None:
         assert got.ask_yield == [1]
 
 
+def test_a_holder_over_its_declaration_frees_what_it_uses() -> None:
+    """prax's llama-server on hrnkste, 2026-12-16: 14,900 MiB declared, 17,130
+    used; credited with the 14,900, it was never asked and the line stood."""
+    held = L(1, "a", 11, BATCH, 14_900, 0, granted_at=0, preemptable=True)
+    waiter = L(2, "b", 12, BATCH, 22_500, asked_at=0)
+    now = policy.AGE_S
+
+    def asked(leases: list[L], use: dict[int, int] | None) -> list[int]:
+        return policy.decide(leases, 24_564, 17_140, now, use=use).ask_yield
+
+    assert asked([held, waiter], {11: 17_130}) == [1]
+    # the driver does not say who uses what: only the declaration is known
+    assert asked([held, waiter], None) == []
+    # a pid's second lease, not preemptable, may be what uses the rest
+    other = L(3, "c", 11, BATCH, 100, 0, granted_at=0)
+    assert asked([held, other, waiter], {11: 17_130}) == []
+
+
 def test_nobody_is_asked_to_yield_when_it_would_not_make_room() -> None:
     leases = [
         L(1, "train", 1, BATCH, 4_000, asked_at=0, granted_at=0, preemptable=True),

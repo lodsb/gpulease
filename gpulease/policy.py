@@ -21,10 +21,11 @@ The rules:
   the card's use and what the holders declared together.
 - When the first waiter does not fit, holders that said they may be
   preempted and whose priority is below the waiter's are asked to yield,
-  the lowest priority and the latest granted first, until what they
-  declared covers the shortfall; when all of them together would not,
-  none is asked. A holder that did not say so keeps the card until it
-  ends.
+  the lowest priority and the latest granted first, until what they free
+  covers the shortfall; when all of them together would not, none is
+  asked. A holder frees what it declared, or what its processes use where
+  that is more and the driver says so. A holder that did not say it may
+  be preempted keeps the card until it ends.
 """
 
 from __future__ import annotations
@@ -112,26 +113,33 @@ def decide(
             out.grant.append(w.id)
             free -= w.vram_mb
             continue
-        out.ask_yield = _to_yield(leases, w, w.vram_mb - free, now)
+        out.ask_yield = _to_yield(leases, w, w.vram_mb - free, now, use or {})
         break
     return out
 
 
 def _to_yield(
-    leases: list[Lease], waiter: Lease, short_mb: int, now: float
+    leases: list[Lease],
+    waiter: Lease,
+    short_mb: int,
+    now: float,
+    use: dict[int, int],
 ) -> list[int]:
     rank = effective(waiter, now)
     candidates = sorted(
         (h for h in leases if h.held and h.preemptable and h.priority < rank),
         key=lambda h: (h.priority, -(h.granted_at or 0.0)),
     )
+    pids = [h.pid for h in leases if h.held]
     chosen: list[Lease] = []
     for h in candidates:
         if short_mb <= 0:
             break
         # what it frees: what it declared, which free_mb counts whether its
-        # process allocated it yet or not
-        short_mb -= h.vram_mb
+        # process allocated it yet or not, or what it uses beyond that. Use
+        # is known per pid: with two leases of one pid, whose it is is not
+        used = use.get(h.pid, 0) if pids.count(h.pid) == 1 else 0
+        short_mb -= max(h.vram_mb, used)
         chosen.append(h)
     if short_mb > 0:
         return []  # yielding all of them would not make room: nobody is stopped
